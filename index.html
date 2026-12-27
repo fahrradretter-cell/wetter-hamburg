@@ -471,7 +471,7 @@ var WCS = 'https://maps.dwd.de/geoserver/dwd/wcs?service=WCS&version=2.0.1&cover
 function getXML(url) {
   var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 60000);
   return fetch(url, { signal: ctl.signal }).then(function (r) { return r.text(); }).then(function (x) {
-    if (x.indexOf('ExceptionReport') >= 0) throw new Error('DWD meldet: keine Daten');
+    if (x.indexOf('ExceptionReport') >= 0) { var e = new Error('DWD meldet: keine Daten'); e.noData = true; throw e; }
     return x;
   }).finally(function () { clearTimeout(t); });
 }
@@ -506,12 +506,22 @@ function saveModel() {
     if (f.length) model = { frames: f };
   } catch (e) { /* noch nichts gemerkt */ }
 })();
+// Neue Läufe stehen schon in der Liste, bevor ihre Daten abrufbar sind: dann den vorherigen nehmen
+function usableRun(run, tries) {
+  var H = 3600000;
+  return loadHour(run, Math.max(run, Math.floor(Date.now() / H) * H) + H).then(function () { return run; }, function (e) {
+    if (e.noData && tries > 1) return usableRun(run - 3 * H, tries - 1);
+    throw e;
+  });
+}
 function loadModel() {
   modelBusy = true;
   return getXML(WCS + '&request=DescribeCoverage').then(function (x) {
     var m = x.match(/name="REFERENCE_TIME" default="([^"]+)"/);
     if (!m) throw new Error('kein Modelllauf');
-    var run = Date.parse(m[1]), H = 3600000, now = Date.now(), have = {}, hours = [], failed = 0;
+    return usableRun(Date.parse(m[1]), 3);
+  }).then(function (run) {
+    var H = 3600000, now = Date.now(), have = {}, hours = [], failed = 0;
     if (!model) model = { frames: [] };
     model.frames = model.frames.filter(function (f) { if (f.run === run) have[f.t] = 1; return f.t > now; });
     // nur Stunden laden, die fehlen oder noch aus einem älteren Lauf stammen
@@ -519,11 +529,16 @@ function loadModel() {
     var total = hours.length;
     function worker() {
       if (!hours.length) return Promise.resolve();
-      return loadHour(run, hours.shift()).then(function (f) {
+      var hour = hours.shift();
+      return loadHour(run, hour).catch(function (e) {
+        // Lauf erst teilweise da: vorhandene Stunde behalten, sonst aus dem vorherigen Lauf holen
+        if (!e.noData || model.frames.some(function (o) { return o.t === hour; })) throw e;
+        return loadHour(run - 3 * H, hour);
+      }).then(function (f) {
         model.frames = model.frames.filter(function (o) { return o.t !== f.t; }).concat(f).sort(function (p, q) { return p.t - q.t; });
         saveModel();
         if (mode !== 'radar') refresh();
-      }, function (e) { failed++; console.warn('Modellstunde:', e); }).then(worker);
+      }, function (e) { if (!e.noData) failed++; console.warn('Modellstunde:', e); }).then(worker);
     }
     return Promise.all([1, 2, 3, 4, 5, 6].map(worker)).then(function () {
       if (failed) throw new Error(failed + ' von ' + total + ' Modellstunden fehlen');
