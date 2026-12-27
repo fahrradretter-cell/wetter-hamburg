@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#e4eaec">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Wetter Hamburg</title>
+<style>
+  :root {
+    --bg: #e4eaec; --panel: #f8fafa; --ink: #14242c; --muted: #546771;
+    --line: #cfd9dd; --rain: #1b66c9; --sun: #f2a900; --cloud: #8fa1ab; --warn: #a63a00;
+    --gap: clamp(8px, 1.6vmin, 18px);
+    --side: min(38vw, 100vh - 250px); /* Kantenlänge der quadratischen Karte */
+  }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg); color: var(--ink);
+    font-family: Roboto, "Segoe UI", system-ui, -apple-system, sans-serif;
+    display: grid; grid-template-columns: var(--side) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr); gap: var(--gap); padding: var(--gap);
+    -webkit-user-select: none; user-select: none;
+  }
+  .panel { background: var(--panel); border-radius: 14px; overflow: hidden; }
+  h1 { font-size: clamp(18px, 3.4vmin, 32px); font-weight: 700; line-height: 1.2; }
+  h2 { font-size: clamp(14px, 2.2vmin, 20px); font-weight: 500; color: var(--muted); }
+
+  /* Radar */
+  #radar { display: flex; flex-direction: column; }
+  #radar header { padding: var(--gap) calc(var(--gap) * 1.3); }
+  #map { position: relative; flex: none; width: 100%; aspect-ratio: 1; overflow: hidden; background: #eceeef; }
+  #modes { display: flex; gap: 6px; padding: 0 var(--gap) var(--gap); }
+  #modes button { flex: 1; min-width: 0; height: 44px; border: 2px solid var(--line); border-radius: 10px;
+    background: none; color: var(--ink); font: inherit; font-size: 16px; font-weight: 500; cursor: pointer; }
+  #modes button[aria-pressed="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+  #tiles, #rain { position: absolute; left: 0; top: 0; }
+  #tiles img { position: absolute; display: block; }
+  #rain { width: 100%; height: 100%; }
+  #pin {
+    position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px;
+    border-radius: 50%; background: var(--ink); border: 4px solid #fff; box-shadow: 0 0 0 2px var(--ink);
+  }
+  #legend {
+    position: absolute; right: 8px; top: 8px; display: flex; align-items: center; gap: 6px;
+    background: rgba(248,250,250,.92); border-radius: 8px; padding: 5px 8px; font-size: 13px;
+  }
+  #legend i { width: clamp(40px, 5vw, 80px); height: 10px; border-radius: 5px;
+    background: linear-gradient(90deg, #7fbdf5, #2f86e6, #1a4fb0, #7a2bb0, #d0177c); }
+  #legend.chance i { background: linear-gradient(90deg, #a5dccb, #2f9e8c, #0b4650); }
+  #credit {
+    position: absolute; right: 0; bottom: 0; font-size: 10px; color: #33444c;
+    background: rgba(248,250,250,.88); padding: 2px 6px; border-top-left-radius: 6px;
+  }
+  #controls { flex: 1; display: flex; align-items: center; gap: calc(var(--gap) * 1.2); padding: var(--gap); }
+  #play {
+    flex: none; width: 60px; height: 60px; border: 0; border-radius: 50%;
+    background: var(--rain); color: #fff; cursor: pointer;
+  }
+  #play:focus-visible, #time:focus-visible, #modes button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+  #play svg { width: 30px; height: 30px; display: block; margin: auto; }
+  #track { flex: 1; min-width: 0; }
+  #time { width: 100%; height: 34px; margin: 0; accent-color: var(--rain); cursor: pointer; display: block; }
+  #ends { display: flex; justify-content: space-between; color: var(--muted); font-size: 14px; }
+  #now { position: absolute; left: 8px; top: 8px; background: rgba(248,250,250,.92); border-radius: 8px; padding: 4px 10px;
+    font-size: clamp(20px, 3.4vmin, 30px); font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  #now small { display: block; font-size: 14px; font-weight: 400; color: var(--muted); }
+
+  /* Vorhersage */
+  #side { display: grid; grid-template-rows: minmax(0, 1fr) minmax(0, 1.5fr); gap: var(--gap); min-height: 0; }
+  #next { display: flex; flex-direction: column; align-items: center; justify-content: center;
+    padding: var(--gap); text-align: center; }
+  #nextIcon { flex: 1 1 0; min-height: 0; width: 100%; }
+  #nextIcon svg { width: 100%; height: 100%; }
+  #days { display: grid; grid-template-rows: repeat(5, minmax(0, 1fr)); padding: 0 calc(var(--gap) * 1.2); }
+  .day { display: grid; grid-template-columns: 2.6em 1.7em minmax(0, 1fr) auto; align-items: center;
+    gap: .6em; font-size: clamp(16px, 2.7vmin, 26px); min-height: 52px; }
+  .day + .day { border-top: 1px solid var(--line); }
+  .day b { font-weight: 700; }
+  .day svg { width: 1.9em; height: 1.9em; display: block; }
+  .day .word { font-size: .86em; line-height: 1.15; }
+  .day .temp { font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
+  .day .temp span { color: var(--muted); font-weight: 400; margin-left: .4em; }
+  .status { color: var(--muted); font-size: 14px; }
+  .status.old { color: var(--warn); font-weight: 700; }
+  .msg { align-self: center; grid-row: 1 / -1; text-align: center; color: var(--muted); }
+
+  @media (orientation: portrait) {
+    :root { --side: 64vw; }
+    body { grid-template-rows: auto minmax(0, 1fr); }
+    #side { display: contents; }
+    #days { grid-column: 1 / -1; }
+  }
+  @media (orientation: portrait) and (max-width: 599px) {
+    :root { --side: 100%; }
+    html, body { height: auto; }
+    body { display: flex; flex-direction: column; }
+    #next { height: 220px; }
+  }
+</style>
+</head>
+<body>
+
+<section id="radar" class="panel">
+  <header>
+    <h1 id="headline">Radar wird geladen …</h1>
+    <div id="radarStatus" class="status">&nbsp;</div>
+  </header>
+  <div id="modes">
+    <button data-mode="radar" aria-pressed="true">2 Std.</button>
+    <button data-mode="h8" aria-pressed="false">8 Std.</button>
+    <button data-mode="d2" aria-pressed="false">2 Tage</button>
+  </div>
+  <div id="map">
+    <div id="tiles"></div>
+    <canvas id="rain"></canvas>
+    <div id="pin"></div>
+    <div id="legend"><span>leicht</span><i></i><span>stark</span></div>
+    <div id="now">--:--<small>&nbsp;</small></div>
+    <div id="credit">Daten: Deutscher Wetterdienst (bearbeitet) · Karte: © basemap.de / BKG</div>
+  </div>
+  <div id="controls">
+    <button id="play" aria-label="Regenradar abspielen"></button>
+    <div id="track">
+      <input id="time" type="range" min="0" max="24" value="0" aria-label="Zeitpunkt">
+      <div id="ends"><span>&nbsp;</span></div>
+    </div>
+  </div>
+</section>
+
+<section id="side">
+  <div id="next" class="panel">
+    <h2>Nächste 8 Stunden</h2>
+    <div id="nextIcon"></div>
+    <h1 id="nextWord">&nbsp;</h1>
+    <div id="weatherStatus" class="status">&nbsp;</div>
+  </div>
+  <div id="days" class="panel"><div class="msg">Vorhersage wird geladen …</div></div>
+</section>
+
+<script>
+/* ===== Einstellungen ===== */
+var ORT = { lat: 53.5503, lon: 9.9937 };  // Standort (Mitte der Karte), hier: Hamburg Innenstadt
+var KARTENBREITE_KM = 50;                 // sichtbarer Ausschnitt (Kantenlänge)
+var BILDDAUER_MS = { radar: 350, h8: 900, d2: 450 };  // Abspieltempo je Bild
+
+/* ===== Hilfen ===== */
+var API = 'https://api.brightsky.dev', TZ = 'Europe/Berlin';
+function $(id) { return document.getElementById(id); }
+function getJSON(url) {
+  var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 30000);
+  return fetch(url, { signal: ctl.signal }).then(function (r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  }).finally(function () { clearTimeout(t); });
+}
+function berlinDate(d) { return d.toLocaleDateString('sv-SE', { timeZone: TZ }); }
+function berlinTime(d) { return d.toLocaleTimeString('de-DE', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }); }
+function addDays(day, n) {
+  var d = new Date(day + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+function setStatus(id, okAt, failed) {
+  var el = $(id);
+  if (!okAt) { el.textContent = failed ? 'Keine Verbindung, neuer Versuch läuft' : ''; }
+  else el.textContent = failed ? 'Keine Verbindung, Stand ' + berlinTime(okAt) : 'Stand ' + berlinTime(okAt);
+  el.className = 'status' + (failed ? ' old' : '');
+}
+
+/* ===== Icons ===== */
+var CLOUD = 'M27 74a17 17 0 0 1-2-33.900 24 24 0 0 1 46-5.100A20 20 0 0 1 75 74z';
+function sun(x, y, r) {
+  var s = '<circle cx="' + x + '" cy="' + y + '" r="' + r + '" fill="var(--sun)"/>';
+  for (var i = 0; i < 8; i++) {
+    var a = i * Math.PI / 4, c = Math.cos(a), n = Math.sin(a);
+    s += '<line x1="' + (x + c * r * 1.35) + '" y1="' + (y + n * r * 1.35) + '" x2="' + (x + c * r * 1.75) +
+      '" y2="' + (y + n * r * 1.75) + '" stroke="var(--sun)" stroke-width="' + r * .24 + '" stroke-linecap="round"/>';
+  }
+  return s;
+}
+var MOON = '<path d="M62 18a34 34 0 1 0 22 48A30 30 0 0 1 62 18z" fill="#5a6f9c"/>';
+function cloud(tf, fill) { return '<path transform="' + (tf || '') + '" d="' + CLOUD + '" fill="' + (fill || 'var(--cloud)') + '"/>'; }
+function drops(xs, len) {
+  return xs.map(function (x) {
+    return '<line x1="' + x + '" y1="72" x2="' + (x - len * .35) + '" y2="' + (72 + len) +
+      '" stroke="var(--rain)" stroke-width="6" stroke-linecap="round"/>';
+  }).join('');
+}
+function flakes(xs) {
+  return xs.map(function (x, i) { return '<circle cx="' + x + '" cy="' + (76 + (i % 2) * 11) + '" r="4.500" fill="#4d9be0"/>'; }).join('');
+}
+var UP = 'translate(0 -12)';
+var ICONS = {
+  sun: function (n) { return n ? MOON : sun(50, 50, 24); },
+  mixed: function (n) { return (n ? '<g transform="translate(34 -4) scale(.6)">' + MOON + '</g>' : sun(66, 32, 17)) + cloud('translate(-2 14) scale(.9)'); },
+  cloud: function () { return cloud('translate(26 2) scale(.7)', '#b9c6cc') + cloud('translate(-4 10) scale(.95)'); },
+  rain: function () { return cloud(UP) + drops([38, 62], 15); },
+  drizzle: function () { return cloud(UP) + drops([52], 15); },
+  shower: function (n) { return ICONS.mixed(n) + '<g transform="translate(-6 8)">' + drops([50], 13) + '</g>'; },
+  heavy: function () { return cloud(UP, '#6c7f8a') + drops([30, 46, 62, 78], 21); },
+  snow: function () { return cloud(UP) + flakes([30, 44, 58, 72]); },
+  sleet: function () { return cloud(UP) + drops([34, 66], 15) + flakes([50]); },
+  storm: function () { return cloud(UP, '#6c7f8a') + '<path d="M54 56 38 78h11l-5 18 20-25H52z" fill="var(--sun)"/>'; },
+  fog: function () {
+    return cloud(UP) + '<path d="M22 74h56M30 87h40" stroke="var(--cloud)" stroke-width="6" stroke-linecap="round"/>';
+  }
+};
+function icon(key, night, label) {
+  return '<svg viewBox="0 0 100 100" role="img" aria-label="' + label + '">' + ICONS[key](night) + '</svg>';
+}
+
+/* ===== Wetterlage grob einordnen ===== */
+function num(v) { return typeof v === 'number'; }
+function classify(hours, night) {
+  var sum = 0, prob = 0, snow = 0, sleet = 0, storm = 0, fog = 0, cc = 0, ccN = 0, n = hours.length;
+  hours.forEach(function (h) {
+    var p = h.precipitation || 0;
+    sum += p;
+    prob = Math.max(prob, num(h.precipitation_probability) ? h.precipitation_probability : (p > 0 ? 100 : 0));
+    if (h.condition === 'snow') snow++;
+    if (h.condition === 'sleet' || h.condition === 'hail') sleet++;
+    if (h.condition === 'thunderstorm') storm++;
+    if (h.condition === 'fog') fog++;
+    if (num(h.cloud_cover)) { cc += h.cloud_cover; ccN++; }
+  });
+  cc = ccN ? cc / ccN : 100;
+  if (storm) return ['storm', 'Gewitter möglich'];
+  if (snow >= 2 && snow >= sleet) return ['snow', 'Schnee'];
+  if (snow + sleet >= 2) return ['sleet', 'Schneeregen'];
+  // Menge je Stunde (mm) zusammen mit der höchsten Regenwahrscheinlichkeit (%)
+  if (sum >= n * .35 && prob >= 50) return ['heavy', 'Viel Regen'];
+  if (sum >= n * .1 && prob >= 45) return ['rain', 'Zeitweise Regen'];
+  if (sum >= n * .05 && prob >= 25) return [cc <= 65 ? 'shower' : 'drizzle', 'Etwas Regen möglich'];
+  if (fog >= n * .4) return ['fog', 'Nebel'];
+  if (cc <= 30) return ['sun', night ? 'Klar' : 'Sonnig'];
+  if (cc <= 70) return ['mixed', night ? 'Teils klar' : 'Sonne und Wolken'];
+  return ['cloud', 'Bewölkt'];
+}
+
+var weatherAt = null;
+function loadWeather() {
+  var today = berlinDate(new Date());
+  return getJSON(API + '/weather?lat=' + ORT.lat + '&lon=' + ORT.lon + '&date=' + today +
+    '&last_date=' + addDays(today, 6) + '&tz=' + TZ).then(function (d) {
+    var now = Date.now(), H = 3600000;
+    // Zeitstempel = Ende der jeweiligen Stunde
+    var next = d.weather.filter(function (h) { var t = Date.parse(h.timestamp); return t > now && t <= now + 8 * H; });
+    if (!next.length) throw new Error('keine Vorhersage');
+    var dark = next.filter(function (h) { return !h.solar; }).length > next.length / 2;
+    var c = classify(next, dark);
+    $('nextIcon').innerHTML = icon(c[0], dark, c[1]);
+    $('nextWord').textContent = c[1];
+
+    var html = '';
+    for (var i = 1; i <= 5; i++) {
+      var day = addDays(today, i);
+      var all = d.weather.filter(function (h) { return h.timestamp.slice(0, 10) === day; });
+      var temps = all.map(function (h) { return h.temperature; }).filter(num);
+      var name = new Date(day + 'T12:00:00Z').toLocaleDateString('de-DE', { weekday: 'short', timeZone: 'UTC' }).replace('.', '');
+      if (!temps.length) { html += '<div class="day"><b>' + name + '</b><span></span><span class="word">Keine Daten</span></div>'; continue; }
+      // Tagesbild zählt nur 7 bis 19 Uhr, Temperaturen den ganzen Tag
+      var k = classify(all.filter(function (h) { var s = +h.timestamp.slice(11, 13); return s >= 8 && s <= 19; }), false);
+      html += '<div class="day"><b>' + name + '</b>' + icon(k[0], false, k[1]) + '<span class="word">' + k[1] +
+        '</span><span class="temp">' + Math.round(Math.max.apply(null, temps)) + '°<span>' +
+        Math.round(Math.min.apply(null, temps)) + '°</span></span></div>';
+    }
+    $('days').innerHTML = html.replace(/-0°/g, '0°');
+    weatherAt = new Date(); setStatus('weatherStatus', weatherAt, false);
+  }).catch(function (e) {
+    console.warn('Vorhersage:', e);
+    if (!weatherAt) $('days').innerHTML = '<div class="msg">Vorhersage gerade nicht erreichbar</div>';
+    setStatus('weatherStatus', weatherAt, true);
+    throw e;
+  });
+}
+
+/* ===== Karte (Web-Mercator) ===== */
+var Z, WORLD, view = null;
+function merc(lat, lon) {
+  var s = Math.sin(lat * Math.PI / 180);
+  return [(lon + 180) / 360 * WORLD, (.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * WORLD];
+}
+function unmerc(x, y) {
+  return [Math.atan(Math.sinh(Math.PI * (1 - 2 * y / WORLD))) * 180 / Math.PI, x / WORLD * 360 - 180];
+}
+/* DWD-Radargitter: polarstereografisch, WGS84, lat_ts=60, lon_0=10. Ergebnis: Pixel [Spalte, Zeile] */
+var E = Math.sqrt(1 - Math.pow(6356752.3142451802 / 6378137, 2));
+function tsfn(p) { var s = E * Math.sin(p); return Math.tan(Math.PI / 4 - p / 2) / Math.pow((1 - s) / (1 + s), E / 2); }
+var P60 = Math.PI / 3, RHO0 = 6378137 * Math.cos(P60) / Math.sqrt(1 - Math.pow(E * Math.sin(P60), 2)) / tsfn(P60);
+function toGrid(lat, lon) {
+  var rho = RHO0 * tsfn(lat * Math.PI / 180), a = (lon - 10) * Math.PI / 180;
+  var X = rho * Math.sin(a) + 543196.83521776402, Y = -rho * Math.cos(a) + 3622588.8619310018;
+  return [X / 1000, -Y / 1000];
+}
+
+function layout() {
+  var w = $('map').clientWidth, h = $('map').clientHeight;
+  if (!w || !h) return;
+  // Kachel-Zoomstufe passend zur Kartengröße wählen
+  Z = Math.round(Math.log(2 * Math.PI * 6378137 * Math.cos(ORT.lat * Math.PI / 180) * Math.max(w, h) / (256 * KARTENBREITE_KM * 1000)) / Math.LN2 - .1);
+  WORLD = 256 * Math.pow(2, Z);
+  var mPerPx = 2 * Math.PI * 6378137 * Math.cos(ORT.lat * Math.PI / 180) / WORLD;
+  var scale = Math.max(w, h) * mPerPx / (KARTENBREITE_KM * 1000);
+  var c = merc(ORT.lat, ORT.lon), x0 = c[0] - w / 2 / scale, y0 = c[1] - h / 2 / scale;
+  var html = '', size = 256 * scale;
+  for (var ty = Math.floor(y0 / 256); ty * 256 < y0 + h / scale; ty++)
+    for (var tx = Math.floor(x0 / 256); tx * 256 < x0 + w / scale; tx++)
+      html += '<img alt="" src="https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/de_basemapde_web_raster_grau/default/GLOBAL_WEBMERCATOR/' +
+        Z + '/' + ty + '/' + tx + '.png" style="left:' + (tx * 256 - x0) * scale + 'px;top:' + (ty * 256 - y0) * scale +
+        'px;width:' + (size + .5) + 'px;height:' + (size + .5) + 'px">';
+  $('tiles').innerHTML = html;
+  // Regenbild in halber Auflösung; für jeden Bildpunkt einmal die Gitterposition vorberechnen
+  var cw = Math.ceil(w / 2), ch = Math.ceil(h / 2), pos = new Float32Array(cw * ch * 2), geo = new Float32Array(cw * ch * 2), i = 0;
+  for (var y = 0; y < ch; y++) for (var x = 0; x < cw; x++) {
+    var ll = unmerc(x0 + (x + .5) * w / cw / scale, y0 + (y + .5) * h / ch / scale), g = toGrid(ll[0], ll[1]);
+    geo[i] = ll[1]; pos[i++] = g[0]; geo[i] = ll[0]; pos[i++] = g[1];
+  }
+  $('rain').width = cw; $('rain').height = ch;
+  view = { w: cw, h: ch, pos: pos, geo: geo };
+  draw();
+}
+
+/* ===== Radar und Modellvorhersage ===== */
+var mode = 'radar', radar = null, radarAt = null, radarFail = false, frame = 0, timer = null;
+var model = null, modelAt = null, modelFail = false; // model = { run, frames: [{ t, grid, x0, y0, dx, dy }] }
+// Farbstufen: [Wert, r, g, b, Deckkraft]
+function lut(stops, unit) {
+  var L = new Uint8Array(4 * 512);
+  for (var v = 0; v < 512; v++) {
+    var q = v * unit, k = 0;
+    if (q < stops[0][0]) continue;
+    while (k < stops.length - 2 && q > stops[k + 1][0]) k++;
+    var a = stops[k], b = stops[k + 1], t = Math.min(1, (q - a[0]) / (b[0] - a[0]));
+    for (var j = 0; j < 4; j++) L[v * 4 + j] = a[j + 1] + (b[j + 1] - a[j + 1]) * t;
+  }
+  return L;
+}
+// Radar in mm/h, Rohwert = 0,01 mm je 5 min
+var LUT_RAIN = lut([[.1, 127, 189, 245, 0], [.3, 127, 189, 245, 170], [1.5, 47, 134, 230, 200], [5, 26, 79, 176, 215], [12, 122, 43, 176, 225], [30, 208, 23, 124, 235]], .12);
+// Regenchance in Prozent
+var LUT_CHANCE = lut([[8, 165, 220, 203, 0], [20, 140, 212, 190, 110], [60, 32, 150, 132, 140], [100, 6, 78, 92, 165]], 1);
+
+function frames() {
+  if (mode === 'radar') return radar ? radar.frames : [];
+  if (!model) return [];
+  var now = Date.now(), f = model.frames.filter(function (x) { return x.t > now; });
+  return mode === 'h8' ? f.slice(0, 8) : f;
+}
+function clock(t) { return berlinTime(new Date(t)); }
+function weekday(t) { return new Date(t).toLocaleDateString('de-DE', { weekday: 'short', timeZone: TZ }).replace('.', ''); }
+
+function draw() {
+  var list = frames(), ctx = $('rain').getContext('2d');
+  $('time').disabled = $('play').disabled = list.length < 2;
+  if (!view || !list.length) {
+    ctx.clearRect(0, 0, $('rain').width, $('rain').height);
+    $('now').innerHTML = '--:--<small>&nbsp;</small>'; $('ends').innerHTML = '<span>&nbsp;</span>';
+    return;
+  }
+  frame = Math.min(frame, list.length - 1);
+  var f = list[frame], isRadar = mode === 'radar', L = isRadar ? LUT_RAIN : LUT_CHANCE;
+  var g = isRadar ? f.precipitation_5 : f.grid, pos = isRadar ? view.pos : view.geo;
+  var x0 = isRadar ? radar.bbox[1] : f.x0, y0 = isRadar ? radar.bbox[0] : f.y0;
+  var dx = isRadar ? 1 : f.dx, dy = isRadar ? 1 : f.dy;
+  var rows = g.length, cols = g[0].length, img = ctx.createImageData(view.w, view.h), px = img.data;
+  for (var i = 0, n = view.w * view.h; i < n; i++) {
+    var gx = (pos[i * 2] - x0) / dx, gy = (pos[i * 2 + 1] - y0) / dy, x = Math.floor(gx), y = Math.floor(gy);
+    if (x < 0 || y < 0 || x >= cols - 1 || y >= rows - 1) continue;
+    var fx = gx - x, fy = gy - y, a = g[y], b = g[y + 1];
+    var v = (a[x] * (1 - fx) + a[x + 1] * fx) * (1 - fy) + (b[x] * (1 - fx) + b[x + 1] * fx) * fy;
+    var l = Math.min(511, Math.round(v)) * 4, o = i * 4;
+    px[o] = L[l]; px[o + 1] = L[l + 1]; px[o + 2] = L[l + 2]; px[o + 3] = L[l + 3];
+  }
+  ctx.putImageData(img, 0, 0);
+  $('time').max = list.length - 1; $('time').value = frame;
+  var ends;
+  if (isRadar) {
+    var min = Math.round((Date.parse(f.timestamp) - Date.parse(list[0].timestamp)) / 60000);
+    $('now').innerHTML = f.timestamp.slice(11, 16) + '<small>' + (min ? 'in ' + min + ' Min.' : 'jetzt') + '</small>';
+    ends = ['jetzt', '+1 Std.', '+2 Std.'];
+  } else {
+    // Modellwert gilt für die Stunde vor dem Zeitstempel
+    $('now').innerHTML = weekday(f.t - 3600000) + ' ' + clock(f.t - 3600000).slice(0, 2) + '–' + clock(f.t).slice(0, 2) + ' Uhr<small>Regenchance hier ' + chanceHere(f) + ' %</small>';
+    ends = [list[0], list[list.length - 1]].map(function (e) { return weekday(e.t) + ' ' + clock(e.t); });
+  }
+  $('ends').innerHTML = '<span>' + ends.join('</span><span>') + '</span>';
+}
+
+// Mittlere Regenchance am Standort (3 x 3 Modellpunkte, rund 6 km), auf 5 % gerundet
+function chanceHere(f) {
+  var cx = Math.round((ORT.lon - f.x0) / f.dx), cy = Math.round((ORT.lat - f.y0) / f.dy), s = 0;
+  for (var y = cy - 1; y <= cy + 1; y++) for (var x = cx - 1; x <= cx + 1; x++) s += f.grid[y][x];
+  return Math.round(s / 45) * 5;
+}
+
+function modelHeadline() {
+  var list = frames();
+  if (!list.length) return modelFail ? 'Vorhersage gerade nicht erreichbar' : 'Vorhersage wird geladen …';
+  var c = list.map(chanceHere), top = Math.max.apply(null, c), span = mode === 'h8' ? 'nächsten 8 Stunden' : 'nächsten 2 Tagen';
+  if (top < 20) return 'Regen unwahrscheinlich in den ' + span;
+  // Zusammenhängenden Zeitraum rund um die höchste Regenchance suchen
+  var from = c.indexOf(top), to = from, limit = top >= 50 ? 50 : top;
+  while (from > 0 && c[from - 1] >= limit) from--;
+  while (to < c.length - 1 && c[to + 1] >= limit) to++;
+  var a = list[from].t - 3600000, b = list[to].t, today = berlinDate(new Date());
+  var day = berlinDate(new Date(a)) === today ? '' : weekday(a) + ' ';
+  var zeit = day + +clock(a).slice(0, 2) + ' bis ' + (b - a > 86400000 ? weekday(b) + ' ' : '') + +clock(b).slice(0, 2) + ' Uhr';
+  return (top >= 50 ? 'Regen wahrscheinlich ' : 'Regen möglich ') + zeit;
+}
+
+function refresh() {
+  if (mode === 'radar') {
+    if (radar) headline(); else $('headline').textContent = radarFail ? 'Radar gerade nicht erreichbar' : 'Radar wird geladen …';
+    setStatus('radarStatus', radarAt, radarFail);
+  } else {
+    $('headline').textContent = modelHeadline();
+    setStatus('radarStatus', modelAt, modelFail);
+    if (model && !modelFail) $('radarStatus').textContent = 'Modellrechnung von ' + clock(model.run);
+  }
+  $('legend').className = mode === 'radar' ? '' : 'chance';
+  $('legend').children[0].textContent = mode === 'radar' ? 'leicht' : '20 %';
+  $('legend').children[2].textContent = mode === 'radar' ? 'stark' : '100 %';
+  draw();
+}
+
+function headline() {
+  // Regen am Standort: höchster Wert im Umkreis von rund 2 km, ab etwa 0,25 mm/h
+  var c = toGrid(ORT.lat, ORT.lon), cx = Math.round(c[0]) - radar.bbox[1], cy = Math.round(c[1]) - radar.bbox[0];
+  var wet = radar.frames.map(function (f) {
+    var m = 0;
+    for (var y = cy - 2; y <= cy + 2; y++) for (var x = cx - 2; x <= cx + 2; x++) m = Math.max(m, f.precipitation_5[y][x] || 0);
+    return m >= 2;
+  });
+  var change = wet.findIndex(function (w) { return w !== wet[0]; });
+  var t = change > 0 ? radar.frames[change].timestamp.slice(11, 16) : '';
+  $('headline').textContent = wet[0]
+    ? (t ? 'Regen bis etwa ' + t : 'Regen in den nächsten 2 Stunden')
+    : (t ? 'Trocken bis etwa ' + t + ', dann Regen' : 'Trocken in den nächsten 2 Stunden');
+}
+
+function loadRadar() {
+  var step = 300000, now = Date.now(), from = Math.floor(now / step) * step - 3 * step;
+  var iso = function (t) { return new Date(t).toISOString().slice(0, 19) + 'Z'; };
+  return getJSON(API + '/radar?lat=' + ORT.lat + '&lon=' + ORT.lon + '&distance=' + Math.round(KARTENBREITE_KM * 600) +
+    '&format=plain&tz=' + TZ + '&date=' + iso(from) + '&last_date=' + iso(now + 7200000)).then(function (d) {
+    var fr = d.radar, start = 0;
+    fr.forEach(function (f, i) { if (Date.parse(f.timestamp) <= now) start = i; });
+    fr = fr.slice(start);
+    if (fr.length < 2) throw new Error('keine Radarbilder');
+    radar = { frames: fr, bbox: d.bbox };
+    if (mode === 'radar' && !timer) frame = 0;
+    radarAt = new Date(); radarFail = false; refresh();
+  }).catch(function (e) {
+    console.warn('Radar:', e);
+    radarFail = true; refresh();
+    throw e;
+  });
+}
+
+/* Modell: ICON-D2-EPS des DWD, Anteil der 20 Rechnungen mit mehr als 0,1 mm Regen je Stunde */
+var WCS = 'https://maps.dwd.de/geoserver/dwd/wcs?service=WCS&version=2.0.1&coverageId=dwd__Icon-d2-eps_reg002_fd_sl_TOTPREC01H';
+function getXML(url) {
+  var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 30000);
+  return fetch(url, { signal: ctl.signal }).then(function (r) { return r.text(); }).then(function (x) {
+    if (x.indexOf('ExceptionReport') >= 0) throw new Error('DWD meldet: keine Daten');
+    return x;
+  }).finally(function () { clearTimeout(t); });
+}
+function pair(xml, re) {
+  var m = xml.match(re); if (!m) throw new Error('unerwartetes Format');
+  return m[1].trim().split(/\s+/).map(Number);
+}
+function loadHour(run, t) {
+  var dLat = KARTENBREITE_KM / 2 / 111 + .08, dLon = dLat / Math.cos(ORT.lat * Math.PI / 180);
+  var sub = function (s) { return '&subset=' + encodeURIComponent(s); }, iso = function (x) { return new Date(x).toISOString(); };
+  return getXML(WCS + '&request=GetCoverage&format=' + encodeURIComponent('application/gml+xml') +
+    sub('Lat(' + (ORT.lat - dLat).toFixed(3) + ',' + (ORT.lat + dLat).toFixed(3) + ')') +
+    sub('Long(' + (ORT.lon - dLon).toFixed(3) + ',' + (ORT.lon + dLon).toFixed(3) + ')') +
+    sub('time("' + iso(t) + '")') + sub('REFERENCE_TIME("' + iso(run) + '")') +
+    sub('ENSEMBLE_PRODUCT("Probabilities:>0.1mm")')).then(function (x) {
+    var lo = pair(x, /<gml:low>([^<]+)/), hi = pair(x, /<gml:high>([^<]+)/), o = pair(x, /<gml:pos>([^<]+)/);
+    var dx = pair(x, /<gml:offsetVector[^>]*>([^<]+)/)[0], dy = pair(x, /<gml:offsetVector[\s\S]*?<gml:offsetVector[^>]*>([^<]+)/)[1];
+    var v = pair(x, /tupleList[^>]*>([^<]+)/), cols = hi[0] - lo[0] + 1, rows = hi[1] - lo[1] + 1, grid = [];
+    if (v.length !== cols * rows) throw new Error('unerwartete Rastergröße');
+    for (var y = 0; y < rows; y++) grid.push(v.slice(y * cols, (y + 1) * cols));
+    return { t: t, grid: grid, x0: o[0] + lo[0] * dx, y0: o[1] + lo[1] * dy, dx: dx, dy: dy };
+  });
+}
+function loadModel() {
+  return getXML(WCS + '&request=DescribeCoverage').then(function (x) {
+    var m = x.match(/name="REFERENCE_TIME" default="([^"]+)"/);
+    if (!m) throw new Error('kein Modelllauf');
+    var run = Date.parse(m[1]), H = 3600000;
+    if (model && model.run === run && model.complete) return;
+    var hours = [], next = { run: run, frames: [], complete: false }, failed = 0;
+    for (var t = Math.max(run, Math.floor(Date.now() / H) * H) + H; t <= run + 48 * H; t += H) hours.push(t);
+    var total = hours.length;
+    if (!model) model = next; // beim ersten Start sofort anzeigen, was schon da ist
+    function worker() {
+      if (!hours.length) return Promise.resolve();
+      return loadHour(run, hours.shift()).then(function (f) {
+        next.frames.push(f); next.frames.sort(function (a, b) { return a.t - b.t; });
+        if (model === next && mode !== 'radar') refresh();
+      }, function (e) { failed++; console.warn('Modellstunde:', e); }).then(worker);
+    }
+    return Promise.all([worker(), worker(), worker(), worker()]).then(function () {
+      if (failed > total / 4) { if (model === next && !next.frames.length) model = null; throw new Error('Modelllauf unvollständig'); }
+      next.complete = !failed; model = next;
+    });
+  }).then(function () {
+    modelAt = new Date(); modelFail = false; if (mode !== 'radar') refresh();
+  }).catch(function (e) {
+    console.warn('Modell:', e);
+    modelFail = true; if (mode !== 'radar') refresh();
+    throw e;
+  });
+}
+
+/* ===== Bedienung ===== */
+function setPlaying(on) {
+  clearTimeout(timer); timer = null;
+  $('play').innerHTML = on
+    ? '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M5 3h5v18H5zM14 3h5v18h-5z"/></svg>'
+    : '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 3l15 9-15 9z"/></svg>';
+  $('play').setAttribute('aria-label', on ? 'Anhalten' : 'Regenradar abspielen');
+  if (on) tick();
+}
+function tick() {
+  var last = frame >= frames().length - 1;
+  timer = setTimeout(function () {
+    var n = frames().length;
+    if (n) { frame = (frame + 1) % n; draw(); }
+    tick();
+  }, last ? 1500 : BILDDAUER_MS[mode]);
+}
+$('play').onclick = function () { setPlaying(!timer); };
+$('time').oninput = function () { setPlaying(false); frame = +this.value; draw(); };
+$('modes').onclick = function (e) {
+  var m = e.target.getAttribute('data-mode');
+  if (!m) return;
+  mode = m; frame = 0; setPlaying(false);
+  [].forEach.call(this.children, function (b) { b.setAttribute('aria-pressed', b === e.target); });
+  refresh();
+};
+
+/* ===== Aktualisierung: Radar alle 5 Min., Vorhersage alle 30 Min., nach Fehlern nach 1 Min. ===== */
+function repeat(load, ms) {
+  var t, busy = false;
+  function run() {
+    if (busy) return;
+    busy = true; clearTimeout(t);
+    load().then(function () { return ms; }, function () { return 60000; })
+      .then(function (wait) { busy = false; t = setTimeout(run, wait); });
+  }
+  run();
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) run(); });
+  window.addEventListener('online', run);
+}
+var rz;
+function relayout() { clearTimeout(rz); rz = setTimeout(layout, 200); }
+if (window.ResizeObserver) new ResizeObserver(relayout).observe($('map'));
+else window.addEventListener('resize', relayout);
+setPlaying(false);
+layout();
+repeat(loadRadar, 300000);
+repeat(loadWeather, 1800000);
+repeat(loadModel, 1800000);
+</script>
+</body>
+</html>
