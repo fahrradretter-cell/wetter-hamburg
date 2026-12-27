@@ -326,7 +326,7 @@ function layout() {
 
 /* ===== Radar und Modellvorhersage ===== */
 var mode = 'radar', radar = null, radarAt = null, radarFail = false, frame = 0, timer = null;
-var model = null, modelAt = null, modelFail = false; // model = { run, frames: [{ t, grid, x0, y0, dx, dy }] }
+var model = null, modelAt = null, modelFail = false, modelBusy = false; // model = { frames: [{ t, run, grid, x0, y0, dx, dy }] }
 // Farbstufen: [Wert, r, g, b, Deckkraft]
 function lut(stops, unit) {
   var L = new Uint8Array(4 * 512);
@@ -400,6 +400,7 @@ function chanceHere(f) {
 function modelHeadline() {
   var list = frames();
   if (!list.length) return modelFail ? 'Vorhersage gerade nicht erreichbar' : 'Vorhersage wird geladen …';
+  if (modelBusy && list.length < (mode === 'h8' ? 8 : 36)) return 'Vorhersage wird geladen …';
   var c = list.map(chanceHere), top = Math.max.apply(null, c), span = mode === 'h8' ? 'nächsten 8 Stunden' : 'nächsten 2 Tagen';
   if (top < 20) return 'Regen unwahrscheinlich in den ' + span;
   // Zusammenhängenden Zeitraum rund um die höchste Regenchance suchen
@@ -419,7 +420,11 @@ function refresh() {
   } else {
     $('headline').textContent = modelHeadline();
     setStatus('radarStatus', modelAt, modelFail);
-    if (model && !modelFail) $('radarStatus').textContent = 'Modellrechnung von ' + clock(model.run);
+    var shown = frames();
+    if (shown.length && !modelFail) {
+      var oldest = Math.min.apply(null, shown.map(function (f) { return f.run; }));
+      $('radarStatus').textContent = 'Modellrechnung von ' + weekday(oldest) + ' ' + clock(oldest) + (modelBusy ? ', lädt noch' : '');
+    }
   }
   $('legend').className = mode === 'radar' ? '' : 'chance';
   $('legend').children[0].textContent = mode === 'radar' ? 'leicht' : '20 %';
@@ -464,7 +469,7 @@ function loadRadar() {
 /* Modell: ICON-D2-EPS des DWD, Anteil der 20 Rechnungen mit mehr als 0,1 mm Regen je Stunde */
 var WCS = 'https://maps.dwd.de/geoserver/dwd/wcs?service=WCS&version=2.0.1&coverageId=dwd__Icon-d2-eps_reg002_fd_sl_TOTPREC01H';
 function getXML(url) {
-  var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 30000);
+  var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 60000);
   return fetch(url, { signal: ctl.signal }).then(function (r) { return r.text(); }).then(function (x) {
     if (x.indexOf('ExceptionReport') >= 0) throw new Error('DWD meldet: keine Daten');
     return x;
@@ -487,35 +492,47 @@ function loadHour(run, t) {
     var v = pair(x, /tupleList[^>]*>([^<]+)/), cols = hi[0] - lo[0] + 1, rows = hi[1] - lo[1] + 1, grid = [];
     if (v.length !== cols * rows) throw new Error('unerwartete Rastergröße');
     for (var y = 0; y < rows; y++) grid.push(v.slice(y * cols, (y + 1) * cols));
-    return { t: t, grid: grid, x0: o[0] + lo[0] * dx, y0: o[1] + lo[1] * dy, dx: dx, dy: dy };
+    return { t: t, run: run, grid: grid, x0: o[0] + lo[0] * dx, y0: o[1] + lo[1] * dy, dx: dx, dy: dy };
   });
 }
+// Vorhersage auf dem Gerät merken, damit sie beim nächsten Öffnen sofort da ist
+var CACHE = 'wetter-modell-' + [ORT.lat, ORT.lon, KARTENBREITE_KM].join('_');
+function saveModel() {
+  try { localStorage.setItem(CACHE, JSON.stringify(model.frames)); } catch (e) { /* Speicher gesperrt oder voll */ }
+}
+(function () {
+  try {
+    var f = JSON.parse(localStorage.getItem(CACHE)).filter(function (x) { return x.t > Date.now() && x.grid; });
+    if (f.length) model = { frames: f };
+  } catch (e) { /* noch nichts gemerkt */ }
+})();
 function loadModel() {
+  modelBusy = true;
   return getXML(WCS + '&request=DescribeCoverage').then(function (x) {
     var m = x.match(/name="REFERENCE_TIME" default="([^"]+)"/);
     if (!m) throw new Error('kein Modelllauf');
-    var run = Date.parse(m[1]), H = 3600000;
-    if (model && model.run === run && model.complete) return;
-    var hours = [], next = { run: run, frames: [], complete: false }, failed = 0;
-    for (var t = Math.max(run, Math.floor(Date.now() / H) * H) + H; t <= run + 48 * H; t += H) hours.push(t);
+    var run = Date.parse(m[1]), H = 3600000, now = Date.now(), have = {}, hours = [], failed = 0;
+    if (!model) model = { frames: [] };
+    model.frames = model.frames.filter(function (f) { if (f.run === run) have[f.t] = 1; return f.t > now; });
+    // nur Stunden laden, die fehlen oder noch aus einem älteren Lauf stammen
+    for (var t = Math.max(run, Math.floor(now / H) * H) + H; t <= run + 48 * H; t += H) if (!have[t]) hours.push(t);
     var total = hours.length;
-    if (!model) model = next; // beim ersten Start sofort anzeigen, was schon da ist
     function worker() {
       if (!hours.length) return Promise.resolve();
       return loadHour(run, hours.shift()).then(function (f) {
-        next.frames.push(f); next.frames.sort(function (a, b) { return a.t - b.t; });
-        if (model === next && mode !== 'radar') refresh();
+        model.frames = model.frames.filter(function (o) { return o.t !== f.t; }).concat(f).sort(function (p, q) { return p.t - q.t; });
+        saveModel();
+        if (mode !== 'radar') refresh();
       }, function (e) { failed++; console.warn('Modellstunde:', e); }).then(worker);
     }
-    return Promise.all([worker(), worker(), worker(), worker()]).then(function () {
-      if (failed > total / 4) { if (model === next && !next.frames.length) model = null; throw new Error('Modelllauf unvollständig'); }
-      next.complete = !failed; model = next;
+    return Promise.all([1, 2, 3, 4, 5, 6].map(worker)).then(function () {
+      if (failed) throw new Error(failed + ' von ' + total + ' Modellstunden fehlen');
     });
   }).then(function () {
-    modelAt = new Date(); modelFail = false; if (mode !== 'radar') refresh();
+    modelAt = new Date(); modelBusy = modelFail = false; if (mode !== 'radar') refresh();
   }).catch(function (e) {
     console.warn('Modell:', e);
-    modelFail = true; if (mode !== 'radar') refresh();
+    modelBusy = false; modelFail = true; if (mode !== 'radar') refresh();
     throw e;
   });
 }
